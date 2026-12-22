@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pipeline import resolve_media_binary
 from pipeline.script_parser import SceneSpec
 from pipeline.tts_engine import AudioTrack
 
@@ -77,6 +79,38 @@ def _escape_ass_text(text: str) -> str:
     return text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}").replace("\n", " ")
 
 
+def _decode_audio_16k_mono_f32(audio_path: Path, ffmpeg_bin: str | None = None) -> Any | None:
+    """Decode audio to 16 kHz mono float32 numpy array via FFmpeg (avoids PyAV metadata_errors bugs)."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+
+    ffmpeg = ffmpeg_bin or resolve_media_binary("ffmpeg") or "ffmpeg"
+    cmd = [
+        ffmpeg,
+        "-v",
+        "error",
+        "-i",
+        str(audio_path),
+        "-f",
+        "f32le",
+        "-acodec",
+        "pcm_f32le",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "pipe:1",
+    ]
+    try:
+        result = subprocess.run(cmd, check=True, capture_output=True)
+        return np.frombuffer(result.stdout, dtype=np.float32).copy()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        logger.warning("FFmpeg 16kHz PCM decode failed (%s); falling back to file path.", exc)
+        return None
+
+
 def _align_with_faster_whisper(
     audio_path: Path,
     *,
@@ -86,6 +120,7 @@ def _align_with_faster_whisper(
     language: str,
     cache_dir: Path,
     use_cache: bool,
+    ffmpeg_bin: str | None = None,
 ) -> tuple[list[WordToken], str] | None:
     """Attempt word-level alignment across the configured Whisper model fallback chain."""
     try:
@@ -131,8 +166,11 @@ def _align_with_faster_whisper(
                 compute_type,
             )
             model = WhisperModel(model_name, device=device, compute_type=compute_type)
+            audio_input = _decode_audio_16k_mono_f32(audio_path, ffmpeg_bin=ffmpeg_bin)
+            if audio_input is None:
+                audio_input = str(audio_path)
             segments, _info = model.transcribe(
-                str(audio_path),
+                audio_input,
                 language=language or None,
                 word_timestamps=True,
                 vad_filter=True,
@@ -211,18 +249,34 @@ def _align_from_tts_or_linear(scenes: list[SceneSpec], audio_track: AudioTrack) 
     return tokens, engine
 
 
+def _merge_subword_tokens(words: list[WordToken]) -> list[WordToken]:
+    """Re-join hyphenated/punctuation continuation tokens emitted by Whisper (e.g. 'mind' + '-blowing')."""
+    merged: list[WordToken] = []
+    for token in words:
+        if merged and (token.word.startswith("-") or token.word in {"'s", "'t", "'re", "'ve", "'ll", "'d"}):
+            prev = merged[-1]
+            merged[-1] = WordToken(
+                word=prev.word + token.word,
+                start=prev.start,
+                end=max(prev.end, token.end),
+            )
+        else:
+            merged.append(token)
+    return merged
+
+
 def _group_short_cues(
     words: list[WordToken],
     *,
     max_words: int = 4,
-    max_chars_per_line: int = 26,
+    max_chars_per_line: int = 22,
 ) -> list[list[WordToken]]:
     """Split word stream into tight, readable short-form video cues."""
     cues: list[list[WordToken]] = []
     current: list[WordToken] = []
     max_total_chars = max_chars_per_line * 2
 
-    for token in words:
+    for token in _merge_subword_tokens(words):
         candidate_len = sum(len(w.word) + 1 for w in current) + len(token.word)
         pause_gap = (token.start - current[-1].end) if current else 0.0
         ends_sentence = current[-1].word.endswith((".", "!", "?", ";", ":")) if current else False
@@ -258,7 +312,15 @@ def _wrap_cue_lines(cue: list[WordToken], active_idx: int, max_chars_per_line: i
     if full_len <= max_chars_per_line or len(styled_parts) <= 2:
         return " ".join(styled_parts)
 
-    best_split = len(styled_parts) // 2
+    best_split = 1
+    best_diff = full_len
+    for split_idx in range(1, len(plain_words)):
+        left_len = len(" ".join(plain_words[:split_idx]))
+        right_len = len(" ".join(plain_words[split_idx:]))
+        diff = abs(left_len - right_len)
+        if diff < best_diff:
+            best_diff = diff
+            best_split = split_idx
     line1 = " ".join(styled_parts[:best_split])
     line2 = " ".join(styled_parts[best_split:])
     return f"{line1}\\N{line2}"
@@ -324,7 +386,8 @@ def _build_ass_content(
     # 1. Top safe-zone keyword headline per scene (extra punch animation on Scene 1 hook).
     for scene, asset in zip(scenes, audio_track.scenes):
         start_ts = _format_ass_time(asset.start_s)
-        end_ts = _format_ass_time(max(asset.start_s + 0.1, asset.end_s - 0.05))
+        safe_end = max(asset.start_s + 0.08, asset.end_s - 0.05)
+        end_ts = _format_ass_time(min(asset.end_s, safe_end) if asset.end_s > asset.start_s + 0.08 else asset.end_s)
         kw = _escape_ass_text(scene.keyword.upper())
         if scene.is_hook:
             fx = r"{\fscx125\fscy125\t(0,220,\fscx100\fscy100)\fad(60,150)}"
@@ -369,6 +432,7 @@ def align_and_build_captions(
     width: int = 1080,
     height: int = 1920,
     use_cache: bool = True,
+    ffmpeg_bin: str | None = None,
 ) -> AlignedCaptions:
     """Generate word-level timestamps, ASS active-word captions, and companion SRT."""
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -389,6 +453,7 @@ def align_and_build_captions(
             language=language,
             cache_dir=cache_dir,
             use_cache=use_cache,
+            ffmpeg_bin=ffmpeg_bin,
         )
 
     if aligned is None:

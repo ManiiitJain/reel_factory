@@ -15,6 +15,7 @@ from typing import Any
 
 import requests
 
+from pipeline import resolve_media_binary
 from pipeline.script_parser import SceneSpec
 
 logger = logging.getLogger(__name__)
@@ -106,8 +107,12 @@ def generate_gradient_background(
     *,
     width: int = 1080,
     height: int = 1920,
+    ffmpeg_bin: str | None = None,
 ) -> Path:
     """Generate a deterministic 1080x1920 diagonal gradient PNG with subtle vignette via FFmpeg."""
+    if width <= 0 or height <= 0 or width % 2 != 0 or height % 2 != 0:
+        raise ValueError(f"Gradient dimensions must be positive even integers, got {width}x{height}.")
+    ffmpeg = ffmpeg_bin or resolve_media_binary("ffmpeg") or "ffmpeg"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists() and output_path.stat().st_size > 0:
         return output_path
@@ -128,7 +133,7 @@ def generate_gradient_background(
     tmp_path = output_path.with_suffix(".tmp.png")
 
     cmd = [
-        "ffmpeg",
+        ffmpeg,
         "-y",
         "-f",
         "lavfi",
@@ -341,6 +346,7 @@ def fetch_scene_visual(
     width: int = 1080,
     height: int = 1920,
     use_cache: bool = True,
+    ffmpeg_bin: str | None = None,
 ) -> VisualAsset:
     """Resolve a visual asset for a scene using Pexels -> local B-roll -> gradient fallback."""
     api_key = _resolve_pexels_key(visuals_cfg)
@@ -419,7 +425,13 @@ def fetch_scene_visual(
     # Deterministic gradient card fallback.
     grad_path = clips_dir / f"gradient_{scene.id}_{scene.content_hash[:12]}.png"
     existed = grad_path.exists() and grad_path.stat().st_size > 0
-    generate_gradient_background(scene, grad_path, width=width, height=height)
+    generate_gradient_background(
+        scene,
+        grad_path,
+        width=width,
+        height=height,
+        ffmpeg_bin=ffmpeg_bin,
+    )
     logger.info("Using deterministic gradient background for scene '%s'.", scene.id)
     return VisualAsset(
         scene_id=scene.id,
@@ -440,6 +452,7 @@ def fetch_all_visuals(
     width: int = 1080,
     height: int = 1920,
     use_cache: bool = True,
+    ffmpeg_bin: str | None = None,
 ) -> list[VisualAsset]:
     """Fetch visuals for all scenes, printing a one-time notice if PEXELS_API_KEY is absent."""
     api_key = _resolve_pexels_key(visuals_cfg)
@@ -459,6 +472,7 @@ def fetch_all_visuals(
             width=width,
             height=height,
             use_cache=use_cache,
+            ffmpeg_bin=ffmpeg_bin,
         )
         for scene in scenes
     ]

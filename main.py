@@ -7,7 +7,6 @@ import argparse
 import logging
 import os
 import platform
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from pipeline import check_libass_support, resolve_media_binary
 from pipeline.caption_aligner import align_and_build_captions
 from pipeline.renderer import render_reel
 from pipeline.script_parser import ReelScript, ScriptValidationError, parse_script
@@ -37,22 +37,49 @@ def _configure_logging(verbose: bool = False) -> None:
 def _ffmpeg_install_hint() -> str:
     os_name = platform.system().lower()
     if "darwin" in os_name:
-        return "macOS (Homebrew): brew install ffmpeg"
+        return (
+            "macOS (Homebrew, with libass): brew install ffmpeg-full\n"
+            "  (Default 'brew install ffmpeg' 9.x omits libass; ffmpeg-full installs keg-only at "
+            "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg, which reel_factory auto-detects.)"
+        )
     if "windows" in os_name:
-        return "Windows (winget): winget install Gyan.FFmpeg  (or: choco install ffmpeg)"
-    return "Linux (Debian/Ubuntu): sudo apt update && sudo apt install ffmpeg"
+        return "Windows (winget): winget install Gyan.FFmpeg  (full build includes libass)"
+    return "Linux (Debian/Ubuntu): sudo apt update && sudo apt install ffmpeg  (requires libass)"
 
 
-def check_system_binaries() -> None:
-    """Verify ffmpeg and ffprobe are available on PATH."""
-    missing = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+def resolve_configured_binaries(cfg: dict[str, Any]) -> tuple[str | None, str | None]:
+    paths_cfg = cfg.get("paths", {})
+    ffmpeg_bin = resolve_media_binary("ffmpeg", str(paths_cfg.get("ffmpeg_path", "") or ""))
+    ffprobe_bin = resolve_media_binary("ffprobe", str(paths_cfg.get("ffprobe_path", "") or ""))
+    return ffmpeg_bin, ffprobe_bin
+
+
+def check_system_binaries(cfg: dict[str, Any]) -> tuple[str, str]:
+    """Verify ffmpeg (with libass `ass` filter) and ffprobe are available."""
+    ffmpeg_bin, ffprobe_bin = resolve_configured_binaries(cfg)
+    missing: list[str] = []
+    if not ffmpeg_bin:
+        missing.append("ffmpeg")
+    if not ffprobe_bin:
+        missing.append("ffprobe")
     if missing:
-        hint = _ffmpeg_install_hint()
         raise SystemExit(
             f"Missing required system binary/binaries: {', '.join(missing)}.\n"
-            f"Please install FFmpeg and ensure it is on PATH.\n"
-            f"  {hint}"
+            f"Please install FFmpeg (with libass) or set paths.ffmpeg_path / paths.ffprobe_path in config.yaml.\n"
+            f"  {_ffmpeg_install_hint()}"
         )
+
+    assert ffmpeg_bin is not None and ffprobe_bin is not None
+    if not check_libass_support(ffmpeg_bin):
+        raise SystemExit(
+            f"FFmpeg binary found at '{ffmpeg_bin}', but it was built WITHOUT libass (`ass` subtitle filter).\n"
+            f"Install a libass-enabled FFmpeg build or set paths.ffmpeg_path in config.yaml:\n"
+            f"  {_ffmpeg_install_hint()}"
+        )
+
+    logger.info("Using ffmpeg: %s (libass=OK)", ffmpeg_bin)
+    logger.info("Using ffprobe: %s", ffprobe_bin)
+    return ffmpeg_bin, ffprobe_bin
 
 
 def load_config(config_path: Path) -> dict[str, Any]:
@@ -94,6 +121,8 @@ def _print_dry_run_plan(
     orientation = str(vis_cfg.get("orientation", "portrait"))
     has_pexels = bool(os.environ.get("PEXELS_API_KEY", "").strip() or vis_cfg.get("pexels_api_key", ""))
     model_chain = " -> ".join(cap_cfg.get("model_chain", ["small", "base", "tiny"]))
+    ffmpeg_bin, _ffprobe_bin = resolve_configured_binaries(cfg)
+    libass_status = "OK" if (ffmpeg_bin and check_libass_support(ffmpeg_bin)) else "MISSING"
 
     print("=" * 78)
     print(f"DRY RUN — {script.title}")
@@ -102,6 +131,7 @@ def _print_dry_run_plan(
     print(f"Planned output: {output_path}")
     print(f"Scenes        : {len(script.scenes)} | Total words: {script.total_words} | Est. duration: {script.est_total_duration_s:.1f}s")
     print(f"Voice         : {voice} (rate={rate}, pitch={pitch})")
+    print(f"FFmpeg binary : {ffmpeg_bin or 'NOT FOUND'} (libass={libass_status})")
     print(
         f"Visual source : {'Pexels API (portrait preference) + fallbacks' if has_pexels else 'Local B-roll / Gradient fallback (no PEXELS_API_KEY set)'}"
     )
@@ -153,6 +183,8 @@ def _process_single_script(
     debug_safezone: bool,
     use_cache: bool,
     keep_temp: bool,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
 ) -> None:
     paths_cfg = cfg.get("paths", {})
     val_cfg = cfg.get("validation", {})
@@ -193,6 +225,8 @@ def _process_single_script(
             job_dir=job_dir,
             sample_rate=sample_rate,
             use_cache=use_cache,
+            ffmpeg_bin=ffmpeg_bin,
+            ffprobe_bin=ffprobe_bin,
         )
         visuals = fetch_all_visuals(
             script.scenes,
@@ -202,6 +236,7 @@ def _process_single_script(
             width=width,
             height=height,
             use_cache=use_cache,
+            ffmpeg_bin=ffmpeg_bin,
         )
         captions = align_and_build_captions(
             script.scenes,
@@ -212,6 +247,7 @@ def _process_single_script(
             width=width,
             height=height,
             use_cache=use_cache,
+            ffmpeg_bin=ffmpeg_bin,
         )
         result = render_reel(
             script,
@@ -225,6 +261,7 @@ def _process_single_script(
             job_dir=job_dir,
             contact_sheet=contact_sheet,
             debug_safezone=debug_safezone,
+            ffmpeg_bin=ffmpeg_bin,
         )
         print(f"Done: {result.output_mp4} ({result.total_duration_s:.2f}s)")
         print(f"  Metadata: {result.metadata_json}")
@@ -307,8 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     default_out_dir = Path(str(cfg.get("paths", {}).get("output_dir", "output")))
 
+    ffmpeg_bin: str | None = None
+    ffprobe_bin: str | None = None
     if not args.dry_run:
-        check_system_binaries()
+        ffmpeg_bin, ffprobe_bin = check_system_binaries(cfg)
 
     use_cache = not args.no_cache
 
@@ -324,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
                 debug_safezone=args.debug_safezone,
                 use_cache=use_cache,
                 keep_temp=args.keep_temp,
+                ffmpeg_bin=ffmpeg_bin,
+                ffprobe_bin=ffprobe_bin,
             )
             return 0
         except ScriptValidationError as exc:
@@ -357,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
                 debug_safezone=args.debug_safezone,
                 use_cache=use_cache,
                 keep_temp=args.keep_temp,
+                ffmpeg_bin=ffmpeg_bin,
+                ffprobe_bin=ffprobe_bin,
             )
         except Exception as exc:
             logger.error("Failed on %s: %s", script_file.name, exc)

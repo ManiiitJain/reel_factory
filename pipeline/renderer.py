@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pipeline import resolve_media_binary
 from pipeline.caption_aligner import AlignedCaptions
 from pipeline.script_parser import ReelScript, SceneSpec
 from pipeline.tts_engine import AudioTrack
@@ -20,18 +21,27 @@ from pipeline.visual_fetcher import VisualAsset
 logger = logging.getLogger(__name__)
 
 STOPWORDS = {
-    "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are",
-    "as", "at", "be", "because", "been", "before", "being", "below", "between", "both", "but",
-    "by", "can", "could", "did", "do", "does", "doing", "down", "during", "each", "even", "every",
-    "few", "for", "from", "further", "get", "had", "has", "have", "having", "he", "her", "here",
-    "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "later",
-    "like", "literally", "make", "more", "most", "my", "no", "nor", "not", "now", "of", "off",
-    "on", "once", "one", "only", "or", "other", "our", "out", "over", "own", "really", "same",
-    "she", "should", "simply", "single", "so", "some", "still", "such", "than", "that", "the",
-    "their", "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
-    "under", "until", "up", "very", "was", "we", "were", "what", "when", "where", "which", "while",
-    "who", "whom", "why", "will", "with", "would", "you", "your",
+    "a", "about", "above", "actually", "add", "after", "again", "against", "all", "also", "am",
+    "an", "and", "any", "are", "around", "as", "at", "back", "bad", "be", "because", "been",
+    "before", "being", "below", "best", "between", "big", "both", "but", "by", "can", "come",
+    "completely", "could", "day", "days", "did", "do", "does", "doing", "down", "during", "each",
+    "earth", "easily", "even", "ever", "every", "fact", "facts", "few", "find", "follow", "food",
+    "for", "found", "friends", "from", "further", "get", "give", "go", "going", "good", "grow",
+    "had", "has", "have", "having", "he", "her", "here", "hers", "him", "his", "how", "i", "if",
+    "in", "inside", "into", "is", "it", "its", "just", "keep", "know", "later", "life", "like",
+    "literally", "little", "long", "look", "low", "make", "many", "may", "might", "more", "most",
+    "much", "my", "naturally", "need", "never", "new", "next", "no", "nor", "not", "now", "of",
+    "off", "old", "on", "once", "one", "only", "or", "other", "our", "out", "over", "own",
+    "people", "put", "real", "really", "right", "same", "save", "say", "see", "she", "should",
+    "show", "simply", "since", "single", "small", "so", "some", "still", "stop", "stump", "such",
+    "take", "tell", "than", "that", "the", "their", "them", "then", "there", "these", "they",
+    "thing", "things", "think", "this", "those", "through", "time", "tiny", "to", "too", "true",
+    "try", "two", "under", "until", "up", "use", "very", "want", "was", "way", "we", "well",
+    "were", "what", "when", "where", "which", "while", "who", "whom", "why", "will", "with",
+    "work", "world", "would", "year", "years", "you", "your",
 }
+
+ADVERB_FILLER_SUFFIX = ("ly",)
 
 
 @dataclass(frozen=True)
@@ -45,6 +55,19 @@ class RenderResult:
     total_duration_s: float
 
 
+def _escape_filter_value(value: str) -> str:
+    """Escape characters that carry special syntax in FFmpeg filtergraph arguments."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace(",", "\\,")
+        .replace(";", "\\;")
+    )
+
+
 def _build_ken_burns_filter(
     scene: SceneSpec,
     duration_s: float,
@@ -54,12 +77,18 @@ def _build_ken_burns_filter(
     fps: int,
     zoom_step: float,
     max_zoom: float,
+    direction_override: int | None = None,
 ) -> str:
-    """Jitter-free 2x upscaled FFmpeg zoompan expression with deterministic motion direction."""
-    frames = max(1, int(math.ceil(duration_s * fps)))
+    """Jitter-free 2x upscaled FFmpeg zoompan expression with alternating motion directions."""
+    safe_dur = max(0.2, float(duration_s))
+    frames = max(1, int(math.ceil(safe_dur * fps)))
+    pan_denom = max(1, frames - 1)
     up_w = width * 2
     up_h = height * 2
-    direction = int(scene.content_hash[:2], 16) % 4
+    if direction_override is not None:
+        direction = direction_override % 4
+    else:
+        direction = (scene.index + int(scene.content_hash[:2], 16)) % 4
 
     if direction == 0:
         # Smooth zoom-in centered
@@ -74,19 +103,19 @@ def _build_ken_burns_filter(
     elif direction == 2:
         # Subtle pan left -> right at slight zoom
         z_expr = f"{min(max_zoom, 1.08):.3f}"
-        x_expr = f"(iw-iw/zoom)*(on/{max(1, frames)})"
+        x_expr = f"(iw-iw/zoom)*(on/{pan_denom})"
         y_expr = "ih/2-(ih/zoom/2)"
     else:
         # Subtle pan right -> left at slight zoom
         z_expr = f"{min(max_zoom, 1.08):.3f}"
-        x_expr = f"(iw-iw/zoom)*(1-on/{max(1, frames)})"
+        x_expr = f"(iw-iw/zoom)*(1-on/{pan_denom})"
         y_expr = "ih/2-(ih/zoom/2)"
 
     return (
         f"scale={up_w}:{up_h}:force_original_aspect_ratio=increase,"
         f"crop={up_w}:{up_h},"
         f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={width}x{height}:fps={fps},"
-        f"trim=duration={duration_s:.4f},setpts=PTS-STARTPTS,setsar=1,format=yuv420p"
+        f"trim=duration={safe_dur:.4f},setpts=PTS-STARTPTS,setsar=1,format=yuv420p"
     )
 
 
@@ -110,37 +139,52 @@ def _run_ffmpeg_render(
 
 def _extract_hashtags(script: ReelScript, evergreen: list[str], count: int = 15) -> list[str]:
     weighted_terms: Counter[str] = Counter()
+    title_tokens = {
+        tok for tok in re.findall(r"[a-zA-Z0-9]+", script.title.lower()) if len(tok) >= 3
+    }
 
-    def add_text(raw: str, weight: int) -> None:
+    def add_text(raw: str, weight: int, *, is_body: bool = False) -> None:
         for token in re.findall(r"[a-zA-Z0-9]+", raw.lower()):
-            if len(token) < 3 or token in STOPWORDS or token.isdigit():
+            if len(token) < 4 or token in STOPWORDS or token.isdigit():
                 continue
-            weighted_terms[token] += weight
-
-    add_text(script.title, 4)
-    for scene in script.scenes:
-        add_text(scene.keyword, 3)
-        add_text(scene.text, 2 if scene.is_hook else 1)
+            if is_body and token not in title_tokens and token.endswith(ADVERB_FILLER_SUFFIX):
+                continue
+            # Slight bonus for specific/longer topic nouns over short generic words.
+            specificity_bonus = 1 if len(token) >= 7 else 0
+            weighted_terms[token] += weight + specificity_bonus
 
     tags: list[str] = []
     seen: set[str] = set()
 
     def push_tag(raw: str) -> None:
         clean = re.sub(r"[^a-zA-Z0-9]+", "", raw.lower())
-        if len(clean) >= 3 and clean not in seen and clean not in STOPWORDS:
+        if len(clean) >= 4 and clean not in seen and clean not in STOPWORDS:
             seen.add(clean)
             tags.append(f"#{clean}")
 
-    # Compact title slug hashtag first when clean.
+    # 1. Compact title hashtag first (high topical signal).
     title_slug = re.sub(r"[^a-zA-Z0-9]+", "", script.title.lower())
     if 4 <= len(title_slug) <= 24:
         push_tag(title_slug)
+
+    # 2. Punchy compound keyword hashtags from scenes (e.g., "3000 YEARS" -> #3000years).
+    for scene in script.scenes:
+        kw_clean = re.sub(r"[^a-zA-Z0-9]+", "", scene.keyword.lower())
+        if kw_clean and kw_clean not in STOPWORDS and len(kw_clean) <= 22:
+            push_tag(kw_clean)
+
+    # 3. High-intent topic keywords scored from title, keywords, and body prose.
+    add_text(script.title, 4)
+    for scene in script.scenes:
+        add_text(scene.keyword, 3)
+        add_text(scene.text, 2 if scene.is_hook else 1, is_body=True)
 
     for term, _score in weighted_terms.most_common():
         if len(tags) >= count:
             break
         push_tag(term)
 
+    # 4. Curated evergreen Reels tags to round out exactly `count` unique hashtags.
     for tag in evergreen:
         if len(tags) >= count:
             break
@@ -229,25 +273,28 @@ def generate_contact_sheet(
     duration_s: float,
     captions_cfg: dict[str, Any],
     debug_safezone: bool = False,
+    ffmpeg_bin: str | None = None,
 ) -> Path:
     """Create a 4x3 thumbnail contact-sheet PNG (with optional Instagram safe-zone box)."""
+    ffmpeg = ffmpeg_bin or resolve_media_binary("ffmpeg") or "ffmpeg"
     output_png.parent.mkdir(parents=True, exist_ok=True)
+    tmp_png = output_png.with_suffix(".tmp.png")
     fps_sample = max(0.1, 12.0 / max(1.0, duration_s))
 
     vf_parts = [f"fps={fps_sample:.4f}", "scale=270:480"]
     if debug_safezone:
-        # Scale 1080x1920 safe zone coordinates down by 4x for 270x480 tiles.
+        # Scale Instagram's true 1080x1920 safe zone (top 14%, bottom 35%) down by 4x for 270x480 tiles.
         x = int(captions_cfg.get("safe_margin_left_px", 90)) // 4
         right = int(captions_cfg.get("safe_margin_right_px", 140)) // 4
         top = 270 // 4
-        bottom = int(captions_cfg.get("safe_margin_bottom_px", 672)) // 4
+        bottom = 672 // 4
         w = 270 - x - right
         h = 480 - top - bottom
         vf_parts.append(f"drawbox=x={x}:y={top}:w={w}:h={h}:color=lime@0.9:t=2")
 
     vf_parts.append("tile=4x3")
     cmd = [
-        "ffmpeg",
+        ffmpeg,
         "-y",
         "-i",
         str(video_path.resolve()),
@@ -255,9 +302,14 @@ def generate_contact_sheet(
         ",".join(vf_parts),
         "-frames:v",
         "1",
-        str(output_png.resolve()),
+        str(tmp_png.resolve()),
     ]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        tmp_png.replace(output_png)
+    finally:
+        if tmp_png.exists():
+            tmp_png.unlink(missing_ok=True)
     logger.info("Contact sheet written -> %s", output_png)
     return output_png
 
@@ -275,8 +327,13 @@ def render_reel(
     job_dir: Path,
     contact_sheet: bool = False,
     debug_safezone: bool = False,
+    ffmpeg_bin: str | None = None,
 ) -> RenderResult:
     """Single-pass FFmpeg filter_complex render with ASS burn-in, Ken Burns, and -14 LUFS polish."""
+    if not script.scenes or not (len(script.scenes) == len(audio_track.scenes) == len(visuals)):
+        raise ValueError("Scenes, audio assets, and visuals must be non-empty and equal in length.")
+
+    ffmpeg = ffmpeg_bin or resolve_media_binary("ffmpeg") or "ffmpeg"
     output_mp4 = output_mp4.resolve()
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = output_mp4.with_suffix(".tmp.mp4")
@@ -303,8 +360,11 @@ def render_reel(
     filter_parts: list[str] = []
     v_labels: list[str] = []
 
+    # Seed starting motion direction deterministically, then cycle so consecutive scenes never repeat.
+    base_direction = int(script.scenes[0].content_hash[:2], 16) % 4
+
     for idx, (scene, asset, visual) in enumerate(zip(script.scenes, audio_track.scenes, visuals)):
-        dur = asset.duration_s
+        dur = max(0.2, asset.duration_s)
         if visual.kind == "video":
             input_args.extend(["-stream_loop", "-1", "-i", str(visual.path.resolve())])
             eq_boost = ",eq=contrast=1.06:saturation=1.08" if scene.is_hook else ""
@@ -325,6 +385,7 @@ def render_reel(
                 fps=fps,
                 zoom_step=z_step,
                 max_zoom=z_max,
+                direction_override=(base_direction + idx) % 4,
             )
             eq_boost = ",eq=contrast=1.06:saturation=1.08" if scene.is_hook else ""
             chain = f"[{idx}:v]{kb}{eq_boost}[v{idx}]"
@@ -337,8 +398,8 @@ def render_reel(
     input_args.extend(["-i", str(audio_track.concat_path.resolve())])
 
     n_scenes = len(visuals)
-    # Run FFmpeg with cwd=job_dir and bare relative ASS filename to avoid Windows/OS colon escaping.
-    rel_ass = captions.ass_path.name
+    # Run FFmpeg with cwd=job_dir and escaped relative ASS filename for cross-platform safety.
+    rel_ass = _escape_filter_value(captions.ass_path.name)
     filter_parts.append(f"{''.join(v_labels)}concat=n={n_scenes}:v=1:a=0[vcat]")
     filter_parts.append(f"[vcat]ass={rel_ass}[vout]")
     filter_parts.append(
@@ -348,7 +409,7 @@ def render_reel(
 
     def build_cmd(preset: str) -> list[str]:
         return [
-            "ffmpeg",
+            ffmpeg,
             "-y",
             *input_args,
             "-filter_complex",
@@ -424,6 +485,7 @@ def render_reel(
             duration_s=audio_track.total_duration_s,
             captions_cfg=captions_cfg,
             debug_safezone=debug_safezone,
+            ffmpeg_bin=ffmpeg,
         )
 
     logger.info("Render complete -> %s (metadata: %s, %s)", output_mp4, meta_json.name, meta_txt.name)

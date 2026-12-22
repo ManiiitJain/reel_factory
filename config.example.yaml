@@ -6,6 +6,9 @@ paths:
   cache_dir: "cache"
   local_broll_dir: "assets/broll"
   output_dir: "output"
+  # Optional explicit overrides (leave empty to auto-detect ffmpeg-full / PATH)
+  ffmpeg_path: ""
+  ffprobe_path: ""
 
 validation:
   hook_max_words: 12
@@ -39,18 +42,18 @@ captions:
   compute_type: "int8"
   language: "en"
   max_words_per_cue: 4
-  max_chars_per_line: 26
+  max_chars_per_line: 22
   font_name: "DejaVu Sans"
-  caption_font_size: 62
+  caption_font_size: 56
   headline_font_size: 74
   primary_color: "#FFFFFF"
   accent_color: "#FFD400"
   outline_color: "#000000"
   caption_outline: 4
   headline_outline: 5
-  # Instagram 1080x1920 safe zone (clears top 14%, bottom 35%, right action rail)
+  # Instagram 1080x1920 safe zone (clears top 14%, bottom 35% + descender padding, right action rail)
   safe_margin_top_px: 290
-  safe_margin_bottom_px: 672
+  safe_margin_bottom_px: 696
   safe_margin_left_px: 90
   safe_margin_right_px: 140
 

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pipeline import resolve_media_binary
 from pipeline.script_parser import SceneSpec
 
 logger = logging.getLogger(__name__)
@@ -42,10 +43,11 @@ class AudioTrack:
     total_duration_s: float
 
 
-def probe_audio_duration(audio_path: Path) -> float:
+def probe_audio_duration(audio_path: Path, ffprobe_bin: str | None = None) -> float:
     """Measure exact media duration in seconds using ffprobe."""
+    probe = ffprobe_bin or resolve_media_binary("ffprobe") or "ffprobe"
     cmd = [
-        "ffprobe",
+        probe,
         "-v",
         "error",
         "-show_entries",
@@ -128,11 +130,17 @@ async def _synthesize_edge_tts_async(
     return word_boundaries
 
 
-def _generate_silence_mp3(output_path: Path, duration_s: float, sample_rate: int = 48000) -> None:
+def _generate_silence_mp3(
+    output_path: Path,
+    duration_s: float,
+    sample_rate: int = 48000,
+    ffmpeg_bin: str | None = None,
+) -> None:
     """Create a deterministic silent MP3 using FFmpeg anullsrc."""
+    ffmpeg = ffmpeg_bin or resolve_media_binary("ffmpeg") or "ffmpeg"
     tmp_path = output_path.with_suffix(".tmp.mp3")
     cmd = [
-        "ffmpeg",
+        ffmpeg,
         "-y",
         "-f",
         "lavfi",
@@ -165,6 +173,7 @@ def _synthesize_scene(
     max_retries: int,
     sample_rate: int,
     use_cache: bool,
+    ffmpeg_bin: str | None = None,
 ) -> tuple[Path, list[dict[str, Any]], str, bool, bool]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -230,7 +239,12 @@ def _synthesize_scene(
                 scene.id,
                 scene.est_duration_s,
             )
-            _generate_silence_mp3(cached_mp3, scene.est_duration_s, sample_rate=sample_rate)
+            _generate_silence_mp3(
+                cached_mp3,
+                scene.est_duration_s,
+                sample_rate=sample_rate,
+                ffmpeg_bin=ffmpeg_bin,
+            )
             word_boundaries = []
             is_fallback = True
 
@@ -264,15 +278,18 @@ def _concatenate_with_fades(
     sample_rate: int = 48000,
     fade_in_ms: int = 30,
     fade_out_ms: int = 40,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
 ) -> float:
     """Concatenate per-scene audio into one uniform 48kHz stereo track with seam fades."""
     if not scene_paths_and_durations:
         raise ValueError("Cannot concatenate empty audio scene list.")
 
+    ffmpeg = ffmpeg_bin or resolve_media_binary("ffmpeg") or "ffmpeg"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = output_path.with_suffix(".tmp.wav")
 
-    cmd: list[str] = ["ffmpeg", "-y"]
+    cmd: list[str] = [ffmpeg, "-y"]
     filter_parts: list[str] = []
     concat_inputs: list[str] = []
 
@@ -319,7 +336,7 @@ def _concatenate_with_fades(
         if tmp_out.exists():
             tmp_out.unlink(missing_ok=True)
 
-    return probe_audio_duration(output_path)
+    return probe_audio_duration(output_path, ffprobe_bin=ffprobe_bin)
 
 
 def synthesize_script_audio(
@@ -330,8 +347,12 @@ def synthesize_script_audio(
     job_dir: Path,
     sample_rate: int = 48000,
     use_cache: bool = True,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
 ) -> AudioTrack:
     """Generate/cache narration for every scene and produce one seam-faded track."""
+    if not scenes:
+        raise ValueError("Cannot synthesize audio for an empty scene list.")
     voice = str(tts_cfg.get("voice", "en-US-AndrewMultilingualNeural"))
     rate = str(tts_cfg.get("rate", "+5%"))
     pitch = str(tts_cfg.get("pitch", "+0Hz"))
@@ -355,8 +376,15 @@ def synthesize_script_audio(
             max_retries=max_retries,
             sample_rate=sample_rate,
             use_cache=use_cache,
+            ffmpeg_bin=ffmpeg_bin,
         )
-        duration_s = probe_audio_duration(scene_mp3)
+        duration_s = probe_audio_duration(scene_mp3, ffprobe_bin=ffprobe_bin)
+        if duration_s < 0.5:
+            logger.warning(
+                "Scene '%s' audio is very short (%.2fs); seam fades and headline timings will be clamped.",
+                scene.id,
+                duration_s,
+            )
         start_s = cursor_s
         end_s = cursor_s + duration_s
         cursor_s = end_s
@@ -383,6 +411,8 @@ def synthesize_script_audio(
         sample_rate=sample_rate,
         fade_in_ms=fade_in_ms,
         fade_out_ms=fade_out_ms,
+        ffmpeg_bin=ffmpeg_bin,
+        ffprobe_bin=ffprobe_bin,
     )
     logger.info(
         "Audio track ready: %d scenes, total duration %.2fs (%s)",
