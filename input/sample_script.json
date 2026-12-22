@@ -1,0 +1,30 @@
+{
+  "title": "Why Honey Never Spoils",
+  "cta": "Follow for one mind-blowing fact every single day.",
+  "scenes": [
+    {
+      "id": "honey",
+      "keyword": "HONEY",
+      "text": "There is one food on Earth that literally never expires: honey.",
+      "visual_query": "golden honey jar macro vertical"
+    },
+    {
+      "id": "why",
+      "keyword": "WHY?",
+      "text": "It is naturally so low in moisture and so acidic that bacteria and mold simply cannot grow inside it. Bees even add an enzyme that produces tiny traces of hydrogen peroxide.",
+      "visual_query": "honey pouring close up slow motion"
+    },
+    {
+      "id": "3000_years",
+      "keyword": "3000 YEARS",
+      "text": "When archaeologists excavated ancient Egyptian tombs, they discovered sealed pots of honey over three thousand years old — and it was still completely edible.",
+      "visual_query": "ancient egypt pyramid desert vertical"
+    },
+    {
+      "id": "follow",
+      "keyword": "FOLLOW",
+      "text": "Save this to stump your friends later, and follow for one mind-blowing fact every single day.",
+      "visual_query": "warm golden bokeh lights vertical"
+    }
+  ]
+}

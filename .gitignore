@@ -56,7 +56,7 @@ Thumbs.db
 *~
 
 # reel_factory generated outputs & caches
-output/
+output/*
 !output/.gitkeep
 cache/
 tmp/

@@ -1,0 +1,86 @@
+# reel_factory configuration template (safe to commit — no secrets)
+# Copy this file to config.yaml to customize locally.
+# Provide your optional free Pexels API key via env var: export PEXELS_API_KEY="..."
+
+paths:
+  cache_dir: "cache"
+  local_broll_dir: "assets/broll"
+  output_dir: "output"
+
+validation:
+  hook_max_words: 12
+  retention_warn_seconds: 90
+  max_duration_seconds: 180
+  words_per_second_estimate: 2.6
+
+tts:
+  voice: "en-US-AndrewMultilingualNeural"
+  rate: "+5%"
+  pitch: "+0Hz"
+  max_retries: 3
+  seam_fade_in_ms: 30
+  seam_fade_out_ms: 40
+
+visuals:
+  # Optional free key from https://www.pexels.com/api/
+  # Leave empty here and prefer setting the PEXELS_API_KEY environment variable.
+  pexels_api_key: ""
+  orientation: "portrait"
+  request_timeout_s: 10
+  search_cache_ttl_hours: 24
+  prefer_video: true
+
+captions:
+  model_chain:
+    - "small"
+    - "base"
+    - "tiny"
+  device: "cpu"
+  compute_type: "int8"
+  language: "en"
+  max_words_per_cue: 4
+  max_chars_per_line: 26
+  font_name: "DejaVu Sans"
+  caption_font_size: 62
+  headline_font_size: 74
+  primary_color: "#FFFFFF"
+  accent_color: "#FFD400"
+  outline_color: "#000000"
+  caption_outline: 4
+  headline_outline: 5
+  # Instagram 1080x1920 safe zone (clears top 14%, bottom 35%, right action rail)
+  safe_margin_top_px: 290
+  safe_margin_bottom_px: 672
+  safe_margin_left_px: 90
+  safe_margin_right_px: 140
+
+render:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_codec: "libx264"
+  preset: "fast"
+  fallback_preset: "veryfast"
+  crf: 21
+  audio_bitrate: "192k"
+  audio_sample_rate: 48000
+  loudnorm_i: -14.0
+  loudnorm_tp: -1.5
+  loudnorm_lra: 11.0
+  ken_burns_zoom_step: 0.0008
+  hook_zoom_step: 0.0014
+  hook_max_zoom: 1.16
+  default_max_zoom: 1.12
+
+metadata:
+  evergreen_hashtags:
+    - "reels"
+    - "instagramreels"
+    - "didyouknow"
+    - "funfacts"
+    - "learnontiktok"
+    - "dailyfacts"
+    - "shorts"
+    - "mindblown"
+    - "knowledge"
+    - "viral"
