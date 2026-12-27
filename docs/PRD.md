@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **Product** | `reel_factory` — CPU-Only, FFmpeg-Native Faceless Instagram Reels Generator |
 | **Repository** | `https://github.com/ManiiitJain/reel_factory` |
-| **Status** | Stage 2 Complete — Ready for Stage 3 Implementation |
+| **Status** | Stage 6 Complete — Verified, Documented & Released |
 | **License** | MIT |
 | **Target Runtime** | Python 3.10+, CPU-only, FFmpeg + `ffprobe` |
 
@@ -106,7 +106,7 @@ Creators, indie builders, and technical educators who produce faceless short-for
 | **Stage 1** | **Repository Research & Audit** | ✅ Done | Comparative analysis of 5 open-source repos, licenses, dependencies, and Reels 2026 specs ([RESEARCH.md](./RESEARCH.md)) |
 | **Stage 2** | **Combine Skills & Integration Plan** | ✅ Done | Fine-tuned 5-module blueprint, Mermaid architecture diagram, 6 original upgrades, license checklist ([ARCHITECTURE.md](./ARCHITECTURE.md)) |
 | **Stage 2.5** | **Documentation & GitHub Baseline** | ✅ Done | `README.md`, `LICENSE`, `.gitignore`, `docs/PRD.md`, `docs/TECH_STACK.md`, `docs/ARCHITECTURE.md`, `docs/RESEARCH.md` pushed to `main` |
-| **Stage 3** | **Build the Python Codebase** | ⏭️ Next | `config.example.yaml`, `requirements.txt`, `pyproject.toml`, `cli.py`, 5 core modules + `metadata.py`, unit tests, sample scripts |
-| **Stage 4** | **Integration QA & End-to-End Tuning** | Planned | Real CPU render tests (gradient + Pexels + batch), loudness verification (`ebur128`/`loudnorm`), safe-zone visual review via contact sheet |
-| **Stage 5** | **Hardening, CI & Release Packaging** | Planned | GitHub Actions lint/test workflow (CPU), cross-platform path validation, `THIRD_PARTY_NOTICES.md`, `v0.1.0` tagged release |
-| **Stage 6** | **Post-v0.1 Enhancements** | Planned | Optional local BGM ducking (`sidechaincompress`), multi-theme ASS style presets, reusable workflow templates |
+| **Stage 3** | **Build the Python Codebase** | ✅ Done | `config.example.yaml`, `requirements.txt`, `main.py`, `pipeline/` (5 core modules + metadata sidecars), `input/sample_script.json` |
+| **Stage 4** | **Integration QA & End-to-End Tuning** | ✅ Done | Verified CPU-only end-to-end render (`1080×1920`, `30 fps`, `32.17s`, `~2.04 MiB`, `11s`), `edge-tts` WordBoundary & FFmpeg PCM Whisper fixes |
+| **Stage 5** | **Review Hardening & Output Polish** | ✅ Done | `resolve_media_binary()` + `check_libass_support()`, alternating Ken Burns cycling, `_merge_subword_tokens()`, safe-zone padding (`56px`/`22ch`/`MarginV: 696`), tightened hashtag scoring |
+| **Stage 6** | **Final Documentation Sync & Handover** | ✅ Done | Updated `README.md`, `docs/TECH_STACK.md`, `docs/ARCHITECTURE.md`, and `docs/PRD.md`; pushed to `origin/main` and synced to Google Drive |

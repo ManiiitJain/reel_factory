@@ -9,11 +9,11 @@ This document defines the exact approved runtime stack for `reel_factory`, docum
 | Layer | Component | Version / Spec | Purpose & Rationale |
 | :--- | :--- | :--- | :--- |
 | **Language** | **Python** | `>=3.10` | Clean typing, dataclasses, `pathlib.Path`, broad OS/CI availability. Avoids 3.11-only stdlib (e.g., `tomllib`) to honor 3.10+ compatibility. |
-| **TTS Engine** | **`edge-tts`** | PyPI package | Free, zero-API-key neural text-to-speech with voice/rate/pitch control and `SubMaker` `WordBoundary`/`SentenceBoundary` timing metadata. |
-| **Speech Alignment** | **`faster-whisper`** | PyPI package (CTranslate2 backend) | Fast CPU-only transcription with `device="cpu"`, `compute_type="int8"`, bundled Silero VAD (`vad_filter=True`), and `word_timestamps=True`. Fallback chain: **`small` → `base` → `tiny`**. |
-| **Config & Scripts** | **`PyYAML`** | PyPI package | Human-readable YAML config (`config.yaml`) and YAML/JSON input scripts with zero Python 3.11 dependency. |
-| **HTTP Client** | **`requests`** | PyPI package | Minimal, battle-tested synchronous client for optional Pexels API calls, `Retry-After` handling, and streamed chunked downloads. |
-| **Media Engine** | **FFmpeg + `ffprobe`** | System binaries on `PATH` | Native decoding, `scale`+`crop` 9:16 reframing, `zoompan` Ken Burns animation, `libass` ASS subtitle burn-in, `afade`/`loudnorm` audio polish, H.264/AAC encoding, and exact media probing — invoked exclusively via `subprocess.run(..., check=True)` with `list[str]` arguments. |
+| **TTS Engine** | **`edge-tts`** | `7.4.2` (verified in `.venv`) | Free, zero-API-key neural text-to-speech with voice/rate/pitch control and `WordBoundary` timing metadata (explicitly requested via `boundary="WordBoundary"`). |
+| **Speech Alignment** | **`faster-whisper`** | `1.2.1` (verified in `.venv`, CTranslate2 backend) | Fast CPU-only transcription with `device="cpu"`, `compute_type="int8"`, bundled Silero VAD (`vad_filter=True`), and `word_timestamps=True`. Fallback chain: **`small` → `base` → `tiny`**. |
+| **Config & Scripts** | **`PyYAML`** | `6.0.5` (verified in `.venv`) | Human-readable YAML config (`config.yaml`) and YAML/JSON input scripts with zero Python 3.11 dependency. |
+| **HTTP Client** | **`requests`** | `2.34.2` (verified in `.venv`) | Minimal, battle-tested synchronous client for optional Pexels API calls, `Retry-After` handling, and streamed chunked downloads. |
+| **Media Engine** | **FFmpeg + `ffprobe`** | `ffmpeg-full 9.1_1` / `libass 0.17.5_1` (verified macOS ARM64) | Native decoding, `scale`+`crop` 9:16 reframing, `zoompan` Ken Burns animation, `libass` ASS subtitle burn-in, `afade`/`loudnorm` audio polish, H.264/AAC encoding, and exact media probing — invoked exclusively via `subprocess.run(..., check=True)` with `list[str]` arguments. |
 | **Standard Library** | `pathlib`, `subprocess`, `hashlib`, `dataclasses`, `json`, `asyncio`, `logging`, `argparse`, `tempfile` | Python stdlib | Zero-bloat CLI, atomic file caching, cross-platform paths, deterministic hashing, and structured sidecar generation. |
 
 ### `faster-whisper` CPU Fallback Chain
@@ -26,6 +26,17 @@ To balance alignment precision and CPU/RAM resilience across diverse hardware:
 4. **Non-Whisper fallback** — If all Whisper models fail or `tts_engine` produced a silence-padded fallback clip, consume `edge-tts` `WordBoundary` metadata or fall back to proportional word distribution across true `ffprobe` duration.
 
 *(Note: `faster-whisper` depends transitively on `ctranslate2`, `av` [PyAV], `tokenizers`, `huggingface-hub`, and `numpy`. No CUDA/cuBLAS/cuDNN packages are required on CPU.)*
+
+### Verified Stage 5 Compatibility Fixes
+
+Two real-world library compatibility issues surfaced during Stage 5 end-to-end verification and are handled cleanly in the pipeline:
+
+1. **`edge-tts 7.4.2` explicit `boundary="WordBoundary"` parameter (`pipeline/tts_engine.py`)**
+   * Newer `edge-tts` releases default `Communicate(...)` to `SentenceBoundary` events, omitting word-level timing chunks needed for the caption fallback path.
+   * `_synthesize_edge_tts_async()` now passes `boundary="WordBoundary"` explicitly (with a `TypeError` fallback to the legacy signature if run against older `edge-tts` versions).
+2. **`faster-whisper 1.2.1` / PyAV bypass via direct FFmpeg PCM decoding (`pipeline/caption_aligner.py`)**
+   * Passing file paths directly into `WhisperModel.transcribe()` routes decoding through PyAV (`av`), which can fail with `metadata_errors` incompatibilities across newer PyAV / FFmpeg combinations.
+   * `_decode_audio_16k_mono_f32()` bypasses PyAV by decoding narration audio directly with FFmpeg (`-f f32le -acodec pcm_f32le -ac 1 -ar 16000 pipe:1`) into a NumPy `float32` array before calling `model.transcribe(...)` (falling back to the raw file path only if NumPy or FFmpeg decoding is unavailable).
 
 ---
 
@@ -59,7 +70,7 @@ To balance alignment precision and CPU/RAM resilience across diverse hardware:
 
 | Platform | FFmpeg Installation & Notes | Path / Tooling Notes |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon / ARM64)** | `brew install ffmpeg` (verify `libass` and `libx264` in `ffmpeg -filters` / `-encoders`). | If Intel binaries exist at `/usr/local/bin/`, prioritize Homebrew ARM64 binaries via `PATH="/opt/homebrew/bin:/usr/bin:$PATH"`. |
+| **macOS (Apple Silicon / ARM64)** | `brew install ffmpeg-full` (verified `ffmpeg-full 9.1_1` with `libass 0.17.5_1` and `libx264`). Default `brew install ffmpeg` 9.x omits `libass`. | Keg-only binaries live at `/opt/homebrew/opt/ffmpeg-full/bin/`; `resolve_media_binary()` auto-detects them ahead of `PATH`. |
 | **Linux (x86_64 / ARM64)** | `apt install ffmpeg` / `dnf install ffmpeg` (ensure distro package includes `libass` and `libx264`). | Works smoothly in headless containers and CI runners; avoid relying on system GUI fonts by specifying a known font path or bundled open-licensed font. |
 | **Windows (10/11)** | `winget install Gyan.FFmpeg` or Chocolatey `choco install ffmpeg`. Ensure `ffmpeg.exe` and `ffprobe.exe` are on `PATH`. | Always invoke FFmpeg with `cwd=job_dir` and pass a relative `ass=captions.ass` filter argument to sidestep Windows drive-letter colon escaping (`C:\...`). |
 

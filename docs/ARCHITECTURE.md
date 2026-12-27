@@ -25,27 +25,23 @@ flowchart TD
     REN -. "optional --contact-sheet" .-> QA["Contact-Sheet PNG Grid<br/>(Safe-Zone & Crop Visual QA)"]
 ```
 
-### Planned Repository Layout (Stage 3)
+### Implemented Repository Layout
 
 ```text
 reel_factory/
 ├── config.example.yaml          # Non-secret defaults (voice, fonts, safe-zone, cache TTL, loudnorm)
 ├── requirements.txt             # edge-tts, faster-whisper, PyYAML, requests ONLY
-├── pyproject.toml               # Python >=3.10 metadata + CLI entry point
-├── cli.py                       # Orchestrator (--dry-run, --contact-sheet, --no-cache, batch mode)
-├── reel_factory/
-│   ├── __init__.py
-│   ├── config.py                # YAML loader + dataclass settings + pathlib workspace paths
-│   ├── utils.py                 # Safe subprocess runner, ffprobe wrapper, sha256 helpers, cleanup
-│   ├── script_parser.py         # Module 1: JSON/YAML parsing, validation gate, scene hashes
-│   ├── tts_engine.py            # Module 2: edge-tts synthesis, retry/silence fallback, duration probe
-│   ├── visual_fetcher.py        # Module 3: Pexels 9:16 client, caches, local/gradient fallbacks
-│   ├── caption_aligner.py       # Module 4: faster-whisper CPU int8 alignment, ASS short-cue builder
-│   ├── renderer.py              # Module 5: FFmpeg filter_complex composer + contact-sheet generator
-│   └── metadata.py              # Sidecar .metadata.json / .metadata.txt builder (zero-LLM)
+├── main.py                      # CLI orchestrator (--script, --batch, --dry-run, --contact-sheet, --debug-safezone, --no-cache)
+├── pipeline/
+│   ├── __init__.py              # Package metadata, resolve_media_binary(), check_libass_support()
+│   ├── script_parser.py         # Module 1: JSON/YAML parsing, validation gate, scene content hashes
+│   ├── tts_engine.py            # Module 2: edge-tts synthesis (WordBoundary), retry/silence fallback, ffprobe duration
+│   ├── visual_fetcher.py        # Module 3: Pexels 9:16 client, 24h/ID caches, local/gradient fallbacks
+│   ├── caption_aligner.py       # Module 4: FFmpeg 16 kHz PCM decode, faster-whisper CPU int8, _merge_subword_tokens(), ASS builder
+│   └── renderer.py              # Module 5: FFmpeg filter_complex composer, contact-sheet QA, metadata sidecar writer
+├── input/                       # Sample and user JSON/YAML scripts (sample_script.json)
 ├── cache/                       # Git-ignored: pexels/, clips/, tts/, transcripts/
-├── assets/                      # Optional local B-roll pool + open-licensed font
-└── output/                      # Rendered MP4, sidecars, and optional contact sheets
+└── output/                      # Rendered MP4, .metadata.json/.metadata.txt sidecars, and .contact.png QA grids
 ```
 
 ---
@@ -69,15 +65,27 @@ All 6 upgrades use **only Python stdlib + FFmpeg/ASS** — zero MoviePy, zero Op
 | # | Feature | Retention Impact | Exact FFmpeg / Python Implementation Approach |
 | :--- | :--- | :--- | :--- |
 | **1** | **Hook-First Visual & Headline Pacing** | Maximizes 0–3s scroll-stop rate by pairing immediate motion with punchy visual hierarchy and preventing bloated openings. | • **Validator (`script_parser.py`):** Warn if Scene 1 exceeds `hook_max_words` (default `12` words / ~3.5s est.) or lacks a `keyword` headline.<br>• **Visual punch (`renderer.py`):** On Scene 1, apply stronger `zoompan` rate (`+0.0014`/frame vs `+0.0008`/frame) or an optional midpoint `1.0 → 1.08` punch-in crop cut if hook exceeds 2.0s, plus brief contrast lift (`eq=contrast=1.06:saturation=1.08`).<br>• **Headline animation (`caption_aligner.py`):** ASS override tags `\fscx125\fscy125\t(0,220,\fscx100\fscy100)\fad(60,150)` on Scene 1's keyword headline. |
-| **2** | **Smooth Ken Burns Motion for Static Fallbacks / Images** | Eliminates "dead slide" drop-offs when Pexels is unavailable or image cards are used; every frame retains organic motion. | • Upscale first to `2160×3840` to eliminate FFmpeg integer-coordinate jitter, then run `zoompan` down to `1080×1920`.<br>• Deterministic direction derived from `int(scene.hash[:2], 16) % 4` (zoom-in center, zoom-out center, slow pan L→R, slow pan R→L).<br>• Example (zoom-in): `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(zoom+0.0008,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,setsar=1`. |
-| **3** | **Instagram UI Safe-Zone Enforcement** | Prevents likes/comment icons, audio pills, and IG's caption drawer from obscuring headlines or subtitles. | • Set ASS canvas `PlayResX: 1080`, `PlayResY: 1920`.<br>• Reserve **top 14%** (`270px`), **bottom 35%** (`672px` → usable floor `y = 1248`), **left margin `90px`**, **right margin `140px`** (extra clearance for IG's right-side action rail; usable width `850px`).<br>• **Caption style (`Alignment=2`):** `MarginV=672`, `MarginL=90`, `MarginR=140`.<br>• **Headline style (`Alignment=8`):** `MarginV=290`, `MarginL=90`, `MarginR=140`.<br>• Pre-render check estimates line width & wraps cues to max `26` chars / `2` lines inside `850px`.<br>• Invoke FFmpeg with `cwd=job_dir` and bare relative `ass=captions.ass` to avoid cross-platform Windows path-escaping bugs. |
+| **2** | **Smooth Ken Burns Motion for Static Fallbacks / Images** | Eliminates "dead slide" drop-offs when Pexels is unavailable or image cards are used; every frame retains organic motion without repeating the same move back-to-back. | • Upscale first to `2160×3840` to eliminate FFmpeg integer-coordinate jitter, then run `zoompan` down to `1080×1920`.<br>• Deterministic alternating cycling: `base_direction = int(script.scenes[0].content_hash[:2], 16) % 4`, then `direction_override = (base_direction + idx) % 4` so consecutive scenes cycle smoothly through zoom-in, zoom-out, pan L→R, and pan R→L.<br>• Example (zoom-in): `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.0+0.00080*on,1.120)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,trim=duration={dur},setpts=PTS-STARTPTS,setsar=1,format=yuv420p`. |
+| **3** | **Instagram UI Safe-Zone Enforcement** | Prevents likes/comment icons, audio pills, and IG's caption drawer from obscuring headlines or subtitles. | • Set ASS canvas `PlayResX: 1080`, `PlayResY: 1920`.<br>• Reserve **top 14%** (`270px`), **bottom 35% + descender padding** (`696px` margin), **left margin `90px`**, **right margin `140px`** (extra clearance for IG's right-side action rail; usable width `850px`).<br>• **Caption style (`Alignment=2`):** `caption_font_size: 56`, `MarginV=696`, `MarginL=90`, `MarginR=140`.<br>• **Headline style (`Alignment=8`):** `headline_font_size: 74`, `MarginV=290`, `MarginL=90`, `MarginR=140`.<br>• Pre-render check wraps cues to `max_chars_per_line: 22` / `2` lines inside `850px` so text never overflows into UI rails.<br>• Invoke FFmpeg with `cwd=job_dir` and bare relative `ass=captions.ass` to avoid cross-platform Windows path-escaping bugs. |
 | **4** | **Broadcast-Ready Audio Polish** | Removes harsh seam clicks/pops between TTS clips and ensures consistent phone-speaker loudness matching Reels/TikTok norms. | • Per-scene resample & fade before concat: `aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.03,afade=t=out:st={dur-0.04}:d=0.04`.<br>• Final mixed audio track: `loudnorm=I=-14:TP=-1.5:LRA=11` (optional `--two-pass-audio` flag for exact measured pass using JSON stats from `stderr`).<br>• Encode with `-c:a aac -b:a 192k -ar 48000 -movflags +faststart`. |
-| **5** | **Auto-Generated Reels Metadata Sidecar** | Cuts post-production publishing friction with ready-to-paste copy and discoverability tags — zero LLM cost. | • New lightweight `metadata.py` (stdlib only): strips stopwords, extracts bigrams/keywords weighted by `title` + `scene.keyword` + Scene 1 hook frequency.<br>• Emits `<slug>.metadata.json` and `<slug>.metadata.txt` containing: punchy title, 2-line caption hook (Scene 1 + final CTA), **15 deduplicated hashtags** (topic terms + evergreen niche tags), duration, safe-zone profile, cache hit ratio, and any TTS/visual fallback flags. |
+| **5** | **Auto-Generated Reels Metadata Sidecar** | Cuts post-production publishing friction with ready-to-paste copy and discoverability tags — zero LLM cost. | • Built directly into `pipeline/renderer.py` (`write_metadata_sidecars` / `_extract_hashtags`, stdlib only): applies tightened `STOPWORDS` and `-ly` adverb filler filtering on body prose, awards specificity bonuses for longer topic nouns (`>=7` chars), and prioritizes compact title-slug and compound scene-keyword hashtags (e.g., `#whyhoneyneverspoils`, `#3000years`).<br>• Emits `<slug>.metadata.json` and `<slug>.metadata.txt` containing: punchy title, 2-line caption hook (Scene 1 + final CTA), **15 deduplicated hashtags** (topic terms + evergreen niche tags), duration, cache hit ratios, and any TTS/visual fallback flags. |
 | **6** | **Pre-Render `--dry-run` & Contact-Sheet QA Mode** | Saves CPU time by catching pacing, duration, and safe-zone layout errors before full encoding. | • **`--dry-run`:** Runs `script_parser` + cache inspection only; prints an ASCII summary table (`Scene ID \| Est. Sec \| Words \| Cache Hit (TTS/Vis) \| Warnings`), flags `>90s` (retention warning) and **`>180s`** (Instagram 3-minute Reels limit alert).<br>• **`--contact-sheet`:** After rendering, runs `ffmpeg -i out.mp4 -vf "select='not(mod(n,{step}))',scale=270:480,tile=4x3" -frames:v 1 out.contact.png` (optional `drawbox` safe-zone guide overlay in `--debug-safezone` mode) for instant visual inspection. |
 
 ---
 
-## 4. Cross-Cutting Determinism & Cross-Platform Guarantees
+## 4. Stage 5 Implementation Refinements
+
+During end-to-end Stage 5 review and verification, five targeted refinements were incorporated directly into `pipeline/`:
+
+1. **`resolve_media_binary()` + `check_libass_support()` (`pipeline/__init__.py`)** — Resolves configured overrides, auto-detects Homebrew's keg-only `/opt/homebrew/opt/ffmpeg-full/bin/` on macOS ARM64, falls back to `PATH`, and explicitly verifies the `libass` `ass` video filter (`\bass\s+V->V\b`) before attempting renders (failing fast with OS-specific install hints).
+2. **Alternating Ken Burns direction cycling (`pipeline/renderer.py`)** — Seeds `base_direction = int(script.scenes[0].content_hash[:2], 16) % 4` and cycles `(base_direction + idx) % 4` per scene so consecutive slides never repeat the same camera move.
+3. **`_merge_subword_tokens()` (`pipeline/caption_aligner.py`)** — Re-joins hyphenated and contraction continuation tokens emitted by Whisper (e.g., `"mind"` + `"-blowing"`, `"'s"`, `"'t"`, `"'re"`, `"'ve"`, `"'ll"`, `"'d"`) before cue wrapping so highlighted active words stay natural.
+4. **Tightened Instagram safe-zone padding (`config.example.yaml` / `pipeline/caption_aligner.py`)** — Tuned caption defaults to `caption_font_size: 56`, `max_chars_per_line: 22`, and `MarginV: 696` (`safe_margin_bottom_px: 696`) to add descender clearance above Instagram's bottom drawer and eliminate horizontal clipping.
+5. **Tightened stopword & compound hashtag scoring (`pipeline/renderer.py`)** — Expanded `STOPWORDS`, filtered `-ly` adverb fillers in body prose (`ADVERB_FILLER_SUFFIX`), added a specificity bonus for longer nouns (`len >= 7`), and prioritized compact title-slug and compound scene-keyword hashtags (e.g., `#whyhoneyneverspoils`, `#3000years`).
+
+---
+
+## 5. Cross-Cutting Determinism & Cross-Platform Guarantees
 
 * **Zero hidden randomness:** Every fallback or visual variation (gradient palette, Ken Burns pan direction, local B-roll selection) is seeded deterministically from `scene.hash`.
 * **No Python 3.11-only stdlib:** Uses `PyYAML` + `json` (no `tomllib`), `from __future__ import annotations`, and `pathlib.Path` throughout.
@@ -86,7 +94,7 @@ All 6 upgrades use **only Python stdlib + FFmpeg/ASS** — zero MoviePy, zero Op
 
 ---
 
-## 5. Borrow vs. Drop Matrix & License Compatibility
+## 6. Borrow vs. Drop Matrix & License Compatibility
 
 | Repository | What We Borrow | What We Drop | License | Compatibility & Attribution Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -97,4 +105,4 @@ All 6 upgrades use **only Python stdlib + FFmpeg/ASS** — zero MoviePy, zero Op
 | **`dan2756/ReelForge`** | Isolated TTS module design (`studio/voice.py`), word-by-word high-contrast caption pacing concept, agent-friendly CLI contract | Python 3.11+ requirement, `kokoro-onnx` / `onnxruntime`, Blender, Bun, Chromium/Chrome/Edge stats scraping | **MIT** *(Kokoro model is Apache-2.0, unused)* | Compatible. Neither Kokoro nor Blender/Bun/Chromium are bundled. |
 | **`Anil-matcha/AI-Youtube-Shorts-Generator`** | `mtime`-aware transcript caching & ID-keyed downloaded-clip reuse, shot-aware vs. dynamic 9:16 vertical crop concepts, clean `pipeline.py` CLI orchestration | `MUAPI_API_KEY` API mode, `openai` / `google-genai` / Ollama highlight ranking, `yt-dlp`, `torch`, `opencv-python` | **MIT** | Compatible. Credit MIT notice in `THIRD_PARTY_NOTICES.md` if adapting helpers. |
 
-> **Runtime binary note:** `ffmpeg` and `ffprobe` remain user-installed system dependencies (not vendored inside the repository). Stage 3 will also add a concise `THIRD_PARTY_NOTICES.md` summarizing upstream inspirations.
+> **Runtime binary note:** `ffmpeg` and `ffprobe` remain user-installed system dependencies (not vendored inside the repository).

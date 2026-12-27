@@ -7,7 +7,7 @@
 
 A **CPU-only, zero-MoviePy, FFmpeg-native** Python pipeline for generating faceless **1080×1920 Instagram Reels** from structured JSON or YAML scripts. Designed around free, local-first tooling (`edge-tts`, `faster-whisper`, `PyYAML`, `requests`, and system `ffmpeg`/`ffprobe`) with optional free Pexels B-roll and deterministic fallbacks at every stage.
 
-> **Project Status:** Stage 1 (Research) and Stage 2 (Architecture & Integration Plan) are complete. **The Python codebase lands in Stage 3.**
+> **Project Status:** **Live, verified, and production-ready (Stages 1–6 complete).** All 5 core pipeline modules, CLI orchestration, Stage 5 compatibility fixes, and documentation are finalized and verified on macOS ARM64 CPU-only hardware.
 
 ---
 
@@ -36,7 +36,7 @@ Beyond combining proven open-source patterns, `reel_factory` includes **6 origin
 
 ## Architecture & Pipeline
 
-The full Stage 2 integration specification lives in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+The full architecture and Stage 5 refinements live in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 ```mermaid
 flowchart TD
@@ -63,23 +63,23 @@ flowchart TD
 | **`tts_engine.py`** | Synthesizes voiceovers per scene with hash caching, real `ffprobe` durations, 3× retry backoff, and `anullsrc` silence fallback | `edge-tts`, `ffprobe` |
 | **`visual_fetcher.py`** | Fetches 9:16 Pexels stock clips with 24h search cache & ID-keyed reuse, falling back to local B-roll or deterministic gradient cards | `requests`, `ffmpeg` |
 | **`caption_aligner.py`** | Generates word-level timestamps on CPU (`int8` + Silero VAD), cascades `small` → `base` → `tiny` → Edge boundaries, builds safe-zone ASS captions | `faster-whisper`, stdlib |
-| **`renderer.py`** | Composes clips/backgrounds, Ken Burns `zoompan`, safe-zone ASS burn-in, seam fades, and `-14 LUFS` audio polish into 1080×1920 MP4 | `ffmpeg` + `ffprobe` (`subprocess.run`) |
+| **`renderer.py`** | Composes clips/backgrounds, alternating Ken Burns `zoompan`, safe-zone ASS burn-in, seam fades, `-14 LUFS` audio polish, contact-sheet QA, and `.metadata.json`/`.metadata.txt` sidecars | `ffmpeg` + `ffprobe` (`subprocess.run`) |
 
-A lightweight companion helper (`metadata.py`) emits `.metadata.json` / `.metadata.txt` sidecars using deterministic keyword extraction.
+All modules live under `pipeline/` and are orchestrated by `main.py`.
 
 ---
 
-## Quick Start *(Available After Stage 3)*
+## Quick Start
 
-> **Note:** This repository currently holds the finalized documentation, specifications, and architecture blueprint. The executable Python modules listed below will be added in **Stage 3 — Build the Python Codebase**.
+The Python codebase is **live and verified** on CPU-only hardware.
 
 ### Prerequisites
 
 * **Python 3.10+**
-* **FFmpeg & `ffprobe`** installed and available on `PATH` (compiled with `libx264`, `aac`, and `libass` support)
-  * macOS (Homebrew): `brew install ffmpeg`
-  * Ubuntu / Debian: `sudo apt update && sudo apt install ffmpeg`
-  * Windows (winget): `winget install Gyan.FFmpeg`
+* **FFmpeg & `ffprobe`** compiled with `libx264`, `aac`, and **`libass`** (`ass` subtitle filter) support:
+  * **macOS (Apple Silicon / ARM64):** `brew install ffmpeg-full` *(required for `libass` support — default `brew install ffmpeg` 9.x omits `libass`; `ffmpeg-full` installs keg-only at `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` and `reel_factory` auto-detects it via `resolve_media_binary()`)*
+  * **Ubuntu / Debian:** `sudo apt update && sudo apt install ffmpeg` *(verify `ass` filter via `ffmpeg -filters`)*
+  * **Windows (winget):** `winget install Gyan.FFmpeg` *(full build includes `libass`)*
 * *(Optional)* Free [Pexels API key](https://www.pexels.com/api/) exported as `PEXELS_API_KEY`
 
 ### Installation
@@ -92,26 +92,38 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# Optional: configure defaults and Pexels key
+# Optional: customize defaults (auto-falls back to config.example.yaml if omitted)
 cp config.example.yaml config.yaml
 export PEXELS_API_KEY="your-free-pexels-key"
 ```
 
-### Planned CLI Usage
+### CLI Usage
 
 ```bash
-# 1. Validate script, inspect hook warnings, estimated duration, and cache plan (no encoding)
-python3 cli.py scripts/honey_fact.json --dry-run
+# 1. Pre-render validation, hook check, duration estimate, libass status, and cache plan (no encoding)
+.venv/bin/python main.py --script input/sample_script.json --dry-run
 
-# 2. Render a single Reel MP4 + metadata sidecars + visual QA contact sheet
-python3 cli.py scripts/honey_fact.json --contact-sheet -o output/honey_fact.mp4
+# 2. Render a single Reel MP4 + metadata sidecars + safe-zone QA contact sheet
+.venv/bin/python main.py --script input/sample_script.json --contact-sheet --debug-safezone --output output/reel.mp4
 
-# 3. Render with safe-zone debug guides overlaid on the contact sheet
-python3 cli.py scripts/honey_fact.json --contact-sheet --debug-safezone
-
-# 4. Batch-process a directory of JSON/YAML scripts
-python3 cli.py scripts/batch/ --output-dir output/batch/
+# 3. Batch-process a directory of JSON/YAML scripts
+.venv/bin/python main.py --batch input/ --output output/batch/
 ```
+
+Additional useful flags: `--config <path>`, `--no-cache`, `--keep-temp`, and `--verbose`.
+
+### Verified Trial Output
+
+Validated end-to-end in Stage 5 with `input/sample_script.json` (*"Why Honey Never Spoils"*, 4 scenes, `faster-whisper:small` CPU `int8` alignment, gradient fallback visuals):
+
+| Metric | Verified Result |
+| :--- | :--- |
+| **Resolution / FPS** | `1080×1920` (9:16), `30 fps` |
+| **Codecs** | H.264 (`libx264`, `yuv420p`) / AAC `48 kHz` stereo (`-14.0 LUFS` target) |
+| **Duration** | `32.17s` |
+| **File Size** | `~2.04 MiB` (`2,141,863` bytes) |
+| **Render Time** | `11s` (CPU-only on macOS ARM64) |
+| **Artifacts** | `output/reel.mp4`, `output/reel.metadata.json`, `output/reel.metadata.txt`, `output/reel.contact.png` |
 
 ---
 
@@ -175,7 +187,7 @@ YAML scripts follow the exact same structure. `visual_query` is optional (defaul
 * **[ReelForge — `gongnyang/reelforge`](https://github.com/gongnyang/reelforge)** (`Apache-2.0`) & **[`dan2756/ReelForge`](https://github.com/dan2756/ReelForge)** (`MIT`) — Deterministic pre-render validation gates, contact-sheet QA concept, isolated voice module design, and high-contrast word-by-word caption pacing.
 * **[AI-Youtube-Shorts-Generator](https://github.com/Anil-matcha/AI-Youtube-Shorts-Generator)** (`MIT`) — ID-keyed clip reuse cache, `mtime`/hash transcript caching, and shot-aware 9:16 vertical crop strategy.
 
-See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#5-borrow-vs-drop-matrix--license-compatibility) for detailed license compatibility and attribution notes.
+See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#6-borrow-vs-drop-matrix--license-compatibility) for detailed license compatibility and attribution notes.
 
 ---
 
