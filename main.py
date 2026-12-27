@@ -19,7 +19,11 @@ from pipeline.caption_aligner import align_and_build_captions
 from pipeline.renderer import render_reel
 from pipeline.script_parser import ReelScript, ScriptValidationError, parse_script
 from pipeline.tts_engine import compute_tts_cache_key, synthesize_script_audio
-from pipeline.visual_fetcher import _compute_search_cache_key, fetch_all_visuals
+from pipeline.visual_fetcher import (
+    _compute_search_cache_key,
+    fetch_all_visuals,
+    resolve_local_scene_clip,
+)
 
 logger = logging.getLogger("reel_factory")
 
@@ -101,6 +105,52 @@ def load_config(config_path: Path) -> dict[str, Any]:
     return raw
 
 
+def _export_video_prompts(script: ReelScript, output_path: Path) -> Path:
+    """Format and save ready-to-paste 9:16 3D Pixar-style video prompts for external generators."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = [
+        f"REEL TITLE: {script.title}",
+        f"SOURCE SCRIPT: {script.source_path}",
+        "TARGET FORMAT: 9:16 vertical (1080x1920), 3D Pixar-style animation, no on-screen text/subtitles",
+        "RECOMMENDED GENERATORS: Google Veo, Kling, Runway, Hailuo",
+        f"TOTAL SCENES: {len(script.scenes)} | EST. TOTAL DURATION: {script.est_total_duration_s:.1f}s",
+        "=" * 78,
+        "",
+    ]
+
+    for scene in script.scenes:
+        prompt_text = scene.video_prompt or (
+            f"3D Pixar-style animated vertical 9:16 cinematic shot illustrating '{scene.visual_query}'. "
+            f"Expressive stylized character and rich volumetric lighting matching the narration: "
+            f"\"{scene.text}\" Smooth dynamic camera movement, shallow depth of field, vibrant polished "
+            f"CGI textures, clean composition with center-safe framing, no text, no watermarks, no subtitles."
+        )
+        expected_clip = scene.video_path or f"assets/clips/{scene.id}.mp4"
+        lines.extend(
+            [
+                f"SCENE {scene.index + 1}/{len(script.scenes)} — ID: {scene.id} | KEYWORD: {scene.keyword}",
+                f"EST. DURATION : ~{scene.est_duration_s:.1f}s ({scene.word_count} words)",
+                f"SAVE CLIP TO  : {expected_clip}",
+                f"NARRATION     : {scene.text}",
+                "PROMPT (copy/paste):",
+                prompt_text,
+                "",
+                "-" * 78,
+                "",
+            ]
+        )
+
+    lines.append(
+        "TIP: Save each generated clip to its SAVE CLIP TO path above, then run:\n"
+        f"  .venv/bin/python main.py --script {script.source_path} --contact-sheet --debug-safezone"
+    )
+    content = "\n".join(lines) + "\n"
+    output_path.write_text(content, encoding="utf-8")
+    print(content, end="")
+    print(f"\nSaved prompts -> {output_path}")
+    return output_path
+
+
 def _print_dry_run_plan(
     script: ReelScript,
     output_path: Path,
@@ -115,6 +165,7 @@ def _print_dry_run_plan(
     ren_cfg = cfg.get("render", {})
 
     cache_dir = Path(str(paths_cfg.get("cache_dir", "cache")))
+    local_clips_dir = Path(str(paths_cfg.get("local_clips_dir", "assets/clips"))).resolve()
     voice = str(tts_cfg.get("voice", "en-US-AndrewMultilingualNeural"))
     rate = str(tts_cfg.get("rate", "+5%"))
     pitch = str(tts_cfg.get("pitch", "+0Hz"))
@@ -150,16 +201,25 @@ def _print_dry_run_plan(
     for scene in script.scenes:
         tts_key = compute_tts_cache_key(scene.text, voice, rate, pitch)
         tts_cached = use_cache and (cache_dir / "tts" / f"{tts_key}.mp3").exists()
-        vid_key = _compute_search_cache_key(scene.visual_query, orientation, "video")
-        img_key = _compute_search_cache_key(scene.visual_query, orientation, "photo")
-        vis_cached = use_cache and has_pexels and (
-            (cache_dir / "pexels" / f"video_{vid_key}.json").exists()
-            or (cache_dir / "pexels" / f"photo_{img_key}.json").exists()
+        local_clip = resolve_local_scene_clip(
+            scene,
+            local_clips_dir=local_clips_dir,
+            script_dir=script.source_path.parent,
         )
+        if local_clip is not None:
+            vis_status = "LOCAL"
+        else:
+            vid_key = _compute_search_cache_key(scene.visual_query, orientation, "video")
+            img_key = _compute_search_cache_key(scene.visual_query, orientation, "photo")
+            vis_cached = use_cache and has_pexels and (
+                (cache_dir / "pexels" / f"video_{vid_key}.json").exists()
+                or (cache_dir / "pexels" / f"photo_{img_key}.json").exists()
+            )
+            vis_status = "HIT" if vis_cached else "MISS"
         kw_display = scene.keyword if len(scene.keyword) <= 17 else scene.keyword[:14] + "..."
         print(
             f"{scene.index + 1:<3} {scene.id:<16} {scene.word_count:<6} {scene.est_duration_s:<7.1f} "
-            f"{'HIT' if tts_cached else 'MISS':<6} {'HIT' if vis_cached else 'MISS':<7} "
+            f"{'HIT' if tts_cached else 'MISS':<6} {vis_status:<7} "
             f"{kw_display:<18} {scene.content_hash[:8]}"
         )
 
@@ -179,6 +239,7 @@ def _process_single_script(
     cfg: dict[str, Any],
     *,
     dry_run: bool,
+    export_prompts: bool = False,
     contact_sheet: bool,
     debug_safezone: bool,
     use_cache: bool,
@@ -202,6 +263,11 @@ def _process_single_script(
         words_per_second=float(val_cfg.get("words_per_second_estimate", 2.6)),
     )
 
+    if export_prompts:
+        prompts_path = output_path.with_suffix(".prompts.txt")
+        _export_video_prompts(script, prompts_path)
+        return
+
     if dry_run:
         _print_dry_run_plan(script, output_path, cfg, use_cache=use_cache)
         return
@@ -211,6 +277,7 @@ def _process_single_script(
 
     cache_dir = Path(str(paths_cfg.get("cache_dir", "cache"))).resolve()
     local_broll_dir = Path(str(paths_cfg.get("local_broll_dir", "assets/broll"))).resolve()
+    local_clips_dir = Path(str(paths_cfg.get("local_clips_dir", "assets/clips"))).resolve()
     width = int(ren_cfg.get("width", 1080))
     height = int(ren_cfg.get("height", 1920))
     sample_rate = int(ren_cfg.get("audio_sample_rate", 48000))
@@ -233,6 +300,8 @@ def _process_single_script(
             visuals_cfg=vis_cfg,
             cache_dir=cache_dir,
             local_broll_dir=local_broll_dir,
+            local_clips_dir=local_clips_dir,
+            script_dir=script.source_path.parent,
             width=width,
             height=height,
             use_cache=use_cache,
@@ -309,6 +378,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Validate script, estimate duration, show cache plan without calling FFmpeg.",
     )
     parser.add_argument(
+        "--export-prompts",
+        action="store_true",
+        help="Print and save ready-to-paste 9:16 3D Pixar-style video prompts to output/{stem}.prompts.txt.",
+    )
+    parser.add_argument(
         "--contact-sheet",
         action="store_true",
         help="Generate a 4x3 PNG contact sheet for quick visual safe-zone QA.",
@@ -346,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ffmpeg_bin: str | None = None
     ffprobe_bin: str | None = None
-    if not args.dry_run:
+    if not args.dry_run and not args.export_prompts:
         ffmpeg_bin, ffprobe_bin = check_system_binaries(cfg)
 
     use_cache = not args.no_cache
@@ -359,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_mp4,
                 cfg,
                 dry_run=args.dry_run,
+                export_prompts=args.export_prompts,
                 contact_sheet=args.contact_sheet,
                 debug_safezone=args.debug_safezone,
                 use_cache=use_cache,
@@ -394,6 +469,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_mp4,
                 cfg,
                 dry_run=args.dry_run,
+                export_prompts=args.export_prompts,
                 contact_sheet=args.contact_sheet,
                 debug_safezone=args.debug_safezone,
                 use_cache=use_cache,

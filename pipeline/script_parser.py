@@ -44,6 +44,8 @@ class SceneSpec:
     word_count: int
     est_duration_s: float
     is_hook: bool = False
+    video_path: str | None = None
+    video_prompt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,14 @@ def _load_raw_script(script_path: Path) -> dict[str, Any]:
     return data
 
 
+def _optional_str(container: dict[str, Any], key: str, context: str) -> str | None:
+    if key not in container or container[key] is None:
+        return None
+    value = container[key]
+    if not isinstance(value, str):
+        raise ScriptValidationError(f"Optional field '{key}' in {context} must be a string.")
+    cleaned = value.strip()
+    return cleaned or None
 def _require_non_empty_str(container: dict[str, Any], key: str, context: str) -> str:
     if key not in container:
         raise ScriptValidationError(f"Missing required field '{key}' in {context}.")
@@ -165,6 +175,9 @@ def parse_script(
                 f"Optional field 'visual_query' in {ctx} must be a non-empty string if provided."
             )
 
+        video_path = _optional_str(raw_scene, "video_path", ctx)
+        video_prompt = _optional_str(raw_scene, "video_prompt", ctx)
+
         word_count = len(text.split())
         est_duration = max(1.2, word_count / wps)
         content_hash = _compute_scene_hash(scene_id, keyword, text, visual_query)
@@ -180,6 +193,8 @@ def parse_script(
                 word_count=word_count,
                 est_duration_s=round(est_duration, 2),
                 is_hook=(idx == 0),
+                video_path=video_path,
+                video_prompt=video_prompt,
             )
         )
 

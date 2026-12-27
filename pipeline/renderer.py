@@ -366,12 +366,15 @@ def render_reel(
     for idx, (scene, asset, visual) in enumerate(zip(script.scenes, audio_track.scenes, visuals)):
         dur = max(0.2, asset.duration_s)
         if visual.kind == "video":
+            # Loop shorter clips seamlessly (-stream_loop -1) and trim longer clips to exact TTS duration
+            # at target fps with zero-based PTS so narration and visuals stay synced with no freeze frames.
             input_args.extend(["-stream_loop", "-1", "-i", str(visual.path.resolve())])
             eq_boost = ",eq=contrast=1.06:saturation=1.08" if scene.is_hook else ""
             chain = (
-                f"[{idx}:v]trim=duration={dur:.4f},setpts=PTS-STARTPTS,"
+                f"[{idx}:v]setpts=PTS-STARTPTS,fps={fps},"
+                f"trim=duration={dur:.4f},setpts=PTS-STARTPTS,"
                 f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-                f"crop={width}:{height},fps={fps},setsar=1{eq_boost},format=yuv420p[v{idx}]"
+                f"crop={width}:{height},setsar=1{eq_boost},format=yuv420p[v{idx}]"
             )
         else:
             input_args.extend(["-i", str(visual.path.resolve())])

@@ -77,6 +77,36 @@ def _resolve_pexels_key(visuals_cfg: dict[str, Any]) -> str:
     return cfg_key
 
 
+def resolve_local_scene_clip(
+    scene: SceneSpec,
+    *,
+    local_clips_dir: Path | None = None,
+    script_dir: Path | None = None,
+) -> Path | None:
+    """Resolve an explicit scene.video_path or assets/clips/{scene.id}.mp4 (.mov) if it exists."""
+    if scene.video_path:
+        raw_path = Path(scene.video_path).expanduser()
+        candidates = [raw_path]
+        if not raw_path.is_absolute() and script_dir is not None:
+            candidates.append(script_dir / raw_path)
+        for candidate in candidates:
+            if candidate.exists() and candidate.is_file():
+                return candidate.resolve()
+        logger.warning(
+            "Scene '%s' video_path not found on disk ('%s'); checking assets/clips/ and fallbacks.",
+            scene.id,
+            scene.video_path,
+        )
+
+    clips_dir = local_clips_dir or Path("assets/clips")
+    for ext in (".mp4", ".mov"):
+        convention_path = clips_dir / f"{scene.id}{ext}"
+        if convention_path.exists() and convention_path.is_file():
+            return convention_path.resolve()
+
+    return None
+
+
 def _pick_local_broll(scene: SceneSpec, local_broll_dir: Path) -> VisualAsset | None:
     if not local_broll_dir.exists() or not local_broll_dir.is_dir():
         return None
@@ -343,12 +373,31 @@ def fetch_scene_visual(
     visuals_cfg: dict[str, Any],
     cache_dir: Path,
     local_broll_dir: Path,
+    local_clips_dir: Path | None = None,
+    script_dir: Path | None = None,
     width: int = 1080,
     height: int = 1920,
     use_cache: bool = True,
     ffmpeg_bin: str | None = None,
 ) -> VisualAsset:
-    """Resolve a visual asset for a scene using Pexels -> local B-roll -> gradient fallback."""
+    """Resolve a visual asset: local animated clip -> Pexels -> local B-roll -> gradient fallback."""
+    # Highest priority: externally generated local animated clip (scene.video_path or assets/clips/{id}.mp4).
+    local_clip = resolve_local_scene_clip(
+        scene,
+        local_clips_dir=local_clips_dir,
+        script_dir=script_dir,
+    )
+    if local_clip is not None:
+        logger.info("Using local animated clip for scene '%s': %s", scene.id, local_clip)
+        return VisualAsset(
+            scene_id=scene.id,
+            path=local_clip,
+            kind="video",
+            source_id=f"local_clip:{local_clip.name}",
+            cache_hit=True,
+            is_fallback=False,
+        )
+
     api_key = _resolve_pexels_key(visuals_cfg)
     orientation = str(visuals_cfg.get("orientation", "portrait"))
     timeout_s = int(visuals_cfg.get("request_timeout_s", 10))
@@ -443,32 +492,67 @@ def fetch_scene_visual(
     )
 
 
+def _log_visual_summary(visuals: list[VisualAsset]) -> None:
+    local_clips = [v for v in visuals if v.source_id.startswith("local_clip:")]
+    pexels_assets = [v for v in visuals if v.source_id.startswith("pexels:")]
+    local_broll = [v for v in visuals if v.source_id.startswith("local:")]
+    gradients = [v for v in visuals if v.source_id.startswith("gradient:")]
+
+    print("-" * 64)
+    print(
+        f"Visual Sources Summary ({len(visuals)} scenes): "
+        f"{len(local_clips)} local animated clip(s), "
+        f"{len(pexels_assets)} Pexels, "
+        f"{len(local_broll)} local B-roll, "
+        f"{len(gradients)} gradient(s)"
+    )
+    for asset in visuals:
+        if asset.source_id.startswith("local_clip:"):
+            label = "LOCAL CLIP"
+        elif asset.source_id.startswith("pexels:"):
+            label = "PEXELS    "
+        elif asset.source_id.startswith("local:"):
+            label = "LOCAL BROL"
+        else:
+            label = "GRADIENT  "
+        print(f"  - [{asset.scene_id}] {label} -> {asset.path.name}")
+    print("-" * 64)
+
+
 def fetch_all_visuals(
     scenes: list[SceneSpec],
     *,
     visuals_cfg: dict[str, Any],
     cache_dir: Path,
     local_broll_dir: Path,
+    local_clips_dir: Path | None = None,
+    script_dir: Path | None = None,
     width: int = 1080,
     height: int = 1920,
     use_cache: bool = True,
     ffmpeg_bin: str | None = None,
 ) -> list[VisualAsset]:
-    """Fetch visuals for all scenes, printing a one-time notice if PEXELS_API_KEY is absent."""
+    """Fetch visuals for all scenes, prioritizing local animated clips and logging a summary."""
     api_key = _resolve_pexels_key(visuals_cfg)
-    if not api_key:
+    has_missing_local_clip = any(
+        resolve_local_scene_clip(s, local_clips_dir=local_clips_dir, script_dir=script_dir) is None
+        for s in scenes
+    )
+    if not api_key and has_missing_local_clip:
         logger.warning(
-            "PEXELS_API_KEY is not set. Using local B-roll (if present) or deterministic "
-            "1080x1920 gradient fallbacks. Get a free API key at: %s",
+            "PEXELS_API_KEY is not set. Scenes without local clips will use local B-roll "
+            "(if present) or deterministic 1080x1920 gradient fallbacks. Get a free API key at: %s",
             PEXELS_SIGNUP_URL,
         )
 
-    return [
+    visuals = [
         fetch_scene_visual(
             scene,
             visuals_cfg=visuals_cfg,
             cache_dir=cache_dir,
             local_broll_dir=local_broll_dir,
+            local_clips_dir=local_clips_dir,
+            script_dir=script_dir,
             width=width,
             height=height,
             use_cache=use_cache,
@@ -476,3 +560,5 @@ def fetch_all_visuals(
         )
         for scene in scenes
     ]
+    _log_visual_summary(visuals)
+    return visuals

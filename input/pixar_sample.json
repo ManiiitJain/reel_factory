@@ -1,0 +1,34 @@
+{
+  "title": "Why Octopuses Have Three Hearts",
+  "cta": "Follow for one mind-blowing animated fact every day.",
+  "scenes": [
+    {
+      "id": "three_hearts",
+      "keyword": "3 HEARTS",
+      "text": "Octopuses literally swim around with three beating hearts.",
+      "visual_query": "cute cartoon octopus glowing coral reef vertical",
+      "video_prompt": "3D Pixar-style animated vertical 9:16 cinematic shot, vibrant underwater coral reef illuminated by shimmering turquoise god-rays. Our recurring hero character — a small, adorable coral-orange baby octopus with huge expressive amber eyes, soft glossy skin texture, and a tiny teal explorer satchel — floats dead-center facing the camera, winking happily as three translucent softly glowing warm-pink hologram hearts gently pulse inside its rounded translucent mantle. Smooth slow dolly-in camera movement, floating plankton sparkles, Pixar feature-film subsurface scattering and depth of field, rich saturated blues and warm corals, clean uncluttered framing, NO text, NO letters, NO subtitles, NO watermark."
+    },
+    {
+      "id": "two_gills",
+      "keyword": "GILL PUMPS",
+      "text": "Two of those hearts pump bright blue copper-rich blood straight through their gills to grab oxygen.",
+      "visual_query": "glowing blue underwater current coral reef vertical",
+      "video_prompt": "3D Pixar-style animated vertical 9:16 shot inside the same sunlit turquoise coral reef. The same small coral-orange baby octopus with huge amber eyes and tiny teal explorer satchel swims gracefully in mid-frame, gesturing curiously with two curled tentacles as luminous electric-blue micro-streams of sparkling energy gently swirl around its left and right side hearts, pulsing in rhythmic harmony while tiny pearlescent bubbles rise past the lens. Smooth gentle orbital camera pan left to right, cinematic volumetric underwater lighting, crisp CGI textures, consistent character proportions and colors, NO text, NO letters, NO subtitles, NO watermark."
+    },
+    {
+      "id": "swim_stop",
+      "keyword": "HEART STOPS",
+      "text": "And here is the wild part: the third main heart actually stops beating whenever an octopus jets forward to swim.",
+      "visual_query": "cute octopus swimming fast ocean bubbles vertical",
+      "video_prompt": "3D Pixar-style animated vertical 9:16 dynamic action shot in the same turquoise coral reef. The same coral-orange baby octopus with huge amber eyes and tiny teal explorer satchel scrunches its brows with comedic wide-eyed determination, fires a puffy jet of sparkling white bubbles behind it, and zips swiftly forward toward the camera in slow-motion burst; its glowing central heart briefly dims to a soft pause before lighting back up bright pink as it slows down with a relieved goofy grin. Tracking push-in camera motion with subtle motion blur and crisp rim lighting, consistent character design, NO text, NO letters, NO subtitles, NO watermark."
+    },
+    {
+      "id": "follow_ocean",
+      "keyword": "FOLLOW",
+      "text": "That is why they prefer crawling along the ocean floor. Follow for one mind-blowing animated fact every day.",
+      "visual_query": "cute octopus waving sandy ocean floor vertical",
+      "video_prompt": "3D Pixar-style animated vertical 9:16 warm golden-hour underwater finale shot on a bright sandy seabed dotted with pastel sea anemones and dappled caustic sunlight. The same coral-orange baby octopus with huge amber eyes and tiny teal explorer satchel tip-toes playfully along the soft sand on its curled tentacles, pauses center-frame, beams a cheerful smile, and gives an enthusiastic little wave with one tentacle as golden light particles drift upward. Gentle pull-back camera shot, joyful Pixar feature-film color grading, soft bokeh background, consistent character design, NO text, NO letters, NO subtitles, NO watermark."
+    }
+  ]
+}
